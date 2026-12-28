@@ -10,6 +10,7 @@ fs.mkdirSync(IMAGES_DIR, { recursive: true });
 const db = new Database(path.join(DATA_DIR, 'esdetails.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
 // ── Schema ─────────────────────────────────────────────────────────────────
 db.exec(`
@@ -216,6 +217,8 @@ const stmts = {
   getListingsAll: db.prepare('SELECT * FROM listings ORDER BY start_date ASC, created_at DESC'),
 
   getImagesByListing: db.prepare('SELECT * FROM images WHERE listing_url = ? ORDER BY id'),
+  getImageById: db.prepare('SELECT * FROM images WHERE id = ?'),
+  countImageFilenameRefs: db.prepare('SELECT COUNT(*) as cnt FROM images WHERE local_filename = ?'),
   imageExists: db.prepare('SELECT 1 FROM images WHERE listing_url = ? AND remote_url = ?'),
   addImage: db.prepare(`
     INSERT OR IGNORE INTO images (listing_url, remote_url, local_filename)
@@ -223,8 +226,26 @@ const stmts = {
   `),
   updateAnalysis: db.prepare('UPDATE images SET analysis = ?, analyzed_at = datetime(\'now\'), analysis_api = ?, analysis_model = ?, analysis_prompt = ?, analysis_url = ?, analysis_config_name = ? WHERE id = ?'),
   clearAnalysisForListing: db.prepare('UPDATE images SET analysis = NULL, analyzed_at = NULL, analysis_api = NULL, analysis_model = NULL, analysis_prompt = NULL, analysis_url = NULL, analysis_config_name = NULL WHERE listing_url = ?'),
-  getUnanalyzedImages: db.prepare('SELECT * FROM images WHERE listing_url = ? AND analyzed_at IS NULL'),
+  getUnanalyzedImages: db.prepare('SELECT * FROM images WHERE listing_url = ? AND analyzed_at IS NULL ORDER BY id'),
   listingsWithUnanalyzed: db.prepare('SELECT DISTINCT listing_url FROM images WHERE analyzed_at IS NULL'),
+  listingsWithUnanalyzedActive: db.prepare(`
+    SELECT l.url
+    FROM listings l
+    INNER JOIN images i ON i.listing_url = l.url
+    WHERE i.analyzed_at IS NULL
+      AND (l.end_date IS NULL OR l.end_date >= date('now'))
+    GROUP BY l.url
+    ORDER BY l.start_date ASC, l.created_at DESC
+  `),
+  countUnanalyzedActive: db.prepare(`
+    SELECT COUNT(*) as cnt
+    FROM images i
+    INNER JOIN listings l ON i.listing_url = l.url
+    WHERE i.analyzed_at IS NULL
+      AND (l.end_date IS NULL OR l.end_date >= date('now'))
+  `),
+  countUnanalyzedTotal: db.prepare('SELECT COUNT(*) as cnt FROM images WHERE analyzed_at IS NULL'),
+  getExpiredListingUrls: db.prepare("SELECT url FROM listings WHERE end_date IS NOT NULL AND end_date < date('now')"),
 
   deleteListing: db.prepare('DELETE FROM listings WHERE url = ?'),
   deleteImagesByListing: db.prepare('DELETE FROM images WHERE listing_url = ?'),
@@ -262,18 +283,55 @@ export function getListings(from, to) {
 export function getAllListings() { return stmts.getListingsAll.all(); }
 
 export function getImagesByListing(url) { return stmts.getImagesByListing.all(url); }
+export function getImageById(id) { return stmts.getImageById.get(id) || null; }
 export function imageExists(listingUrl, remoteUrl) { return !!stmts.imageExists.get(listingUrl, remoteUrl); }
 export function addImage(data) { return stmts.addImage.run(data); }
 export function updateAnalysis(id, analysis, meta = {}) { return stmts.updateAnalysis.run(analysis, meta.api || null, meta.model || null, meta.prompt || null, meta.url || null, meta.config_name || null, id); }
 export function clearAnalysisForListing(url) { return stmts.clearAnalysisForListing.run(url); }
 export function getUnanalyzedImages(url) { return stmts.getUnanalyzedImages.all(url); }
 export function listingsWithUnanalyzed() { return stmts.listingsWithUnanalyzed.all().map(r => r.listing_url); }
+export function listingsWithUnanalyzedActive() { return stmts.listingsWithUnanalyzedActive.all().map(r => r.url); }
+export function getUnanalyzedCounts() {
+  return {
+    active: stmts.countUnanalyzedActive.get().cnt,
+    total: stmts.countUnanalyzedTotal.get().cnt,
+  };
+}
+export function getExpiredListingUrls() { return stmts.getExpiredListingUrls.all().map(r => r.url); }
+
+function _unreferencedFilenames(imgs) {
+  const uniqueNames = new Set(imgs.map(i => i.local_filename).filter(Boolean));
+  const toDelete = [];
+  for (const name of uniqueNames) {
+    if (stmts.countImageFilenameRefs.get(name).cnt === 0) {
+      toDelete.push(name);
+    }
+  }
+  return toDelete;
+}
+
 export function deleteListing(url) {
   const imgs = stmts.getImagesByListing.all(url);
   // CASCADE will delete images rows, but we fetch them first for file cleanup
   stmts.deleteListing.run(url);
-  return imgs;
+  const safeFilenames = _unreferencedFilenames(imgs);
+  return { images: imgs, safeFilenames };
 }
+
+export const deleteListingsBulk = db.transaction((urls) => {
+  const allImgs = [];
+  let deletedListings = 0;
+  for (const url of urls) {
+    const imgs = stmts.getImagesByListing.all(url);
+    const info = stmts.deleteListing.run(url);
+    if (info.changes > 0) {
+      deletedListings += info.changes;
+      allImgs.push(...imgs);
+    }
+  }
+  const safeFilenames = _unreferencedFilenames(allImgs);
+  return { deletedListings, deletedImages: allImgs.length, safeFilenames };
+});
 
 export function getSetting(key) { const r = stmts.getSetting.get(key); return r ? r.value : null; }
 export function setSetting(key, value) { return stmts.setSetting.run(key, String(value)); }

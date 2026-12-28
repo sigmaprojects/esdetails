@@ -54,6 +54,30 @@
   .btn-sm { padding: 5px 12px; font-size: 0.8rem; border-radius: 6px; }
   .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--muted); font-weight: 500; }
   .btn-outline:hover { background: var(--bg); border-color: var(--accent); color: var(--accent); transform: none; box-shadow: none; }
+  .btn-danger { background: var(--red); color: #fff; }
+  .btn-danger:hover { background: #b44747; }
+  .btn-outline-danger { background: transparent; border: 1px solid var(--red); color: var(--red); font-weight: 500; }
+  .btn-outline-danger:hover { background: var(--red-soft); color: var(--red); border-color: var(--red); transform: none; box-shadow: none; }
+
+  .ai-indicator { font-size: 0.82rem; color: var(--muted); display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 20px; background: var(--bg); border: 1px solid var(--border); }
+  .ai-indicator.running { background: var(--green-soft); border-color: var(--green); color: #356e3d; }
+  .ai-indicator.paused { background: var(--accent-soft); border-color: var(--accent); color: var(--accent2); }
+  .ai-indicator.stopped { background: var(--red-soft); border-color: var(--red); color: var(--red); }
+
+  .listings-toolbar { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 12px; box-shadow: var(--shadow); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .filter-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .filter-tab { padding: 5px 12px; border-radius: 20px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); font-size: 0.8rem; font-weight: 500; cursor: pointer; }
+  .filter-tab:hover { border-color: var(--accent); color: var(--accent); transform: none; box-shadow: none; background: var(--bg); }
+  .filter-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .toolbar-search { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.82rem; min-width: 180px; }
+  .toolbar-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .bulk-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .select-all-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); cursor: pointer; user-select: none; }
+  .listing-chk { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  .badge-expired { background: var(--red-soft); color: var(--red); }
+  .badge-pending { background: #fff3d6; color: #9a6700; }
+  .row-delete-btn { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 4px 8px; font-size: 0.82rem; border-radius: 6px; }
+  .row-delete-btn:hover { background: var(--red-soft); border-color: var(--red); color: var(--red); transform: none; box-shadow: none; }
 
   .settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
   .settings-grid label { font-size: 0.8rem; color: var(--muted); display: block; font-weight: 500; }
@@ -79,11 +103,11 @@
 
   .listing-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 10px; overflow: hidden; box-shadow: var(--shadow); transition: box-shadow 0.15s ease; }
   .listing-card:hover { box-shadow: var(--shadow-md); }
-  .listing-col-headers { display: grid; grid-template-columns: 2fr 1fr 1.5fr auto auto; gap: 10px; padding: 8px 16px; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; border-bottom: 2px solid var(--border); margin-bottom: 6px; }
+  .listing-col-headers { display: grid; grid-template-columns: 28px 2fr 1fr 1.5fr auto auto auto; gap: 10px; padding: 8px 16px; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; border-bottom: 2px solid var(--border); margin-bottom: 6px; align-items: center; }
   .col-sort { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 4px; transition: color 0.1s; }
   .col-sort:hover { color: var(--accent); }
   .sort-arrow { font-size: 0.7rem; }
-  .listing-header { padding: 12px 16px; cursor: pointer; display: grid; grid-template-columns: 2fr 1fr 1.5fr auto auto; gap: 10px; align-items: center; transition: background 0.1s; }
+  .listing-header { padding: 12px 16px; cursor: pointer; display: grid; grid-template-columns: 28px 2fr 1fr 1.5fr auto auto auto; gap: 10px; align-items: center; transition: background 0.1s; }
   .listing-header:hover { background: var(--accent-soft); }
   .listing-title { font-weight: 600; font-size: 0.95rem; color: var(--text); }
   .listing-meta { font-size: 0.82rem; color: var(--muted); }
@@ -134,6 +158,9 @@
   <div class="scan-indicator" id="scanIndicator">
     <span class="dot" id="scanDot"></span>
     <span id="scanText">Idle</span>
+  </div>
+  <div class="ai-indicator" id="aiIndicator">
+    <span id="aiText">AI: Idle</span>
   </div>
   <div class="header-actions">
     <button id="scanBtn" onclick="triggerScan()">Scan Now</button>
@@ -211,11 +238,31 @@
 
 <!-- Listings -->
 <div class="listings-container">
+  <div class="listings-toolbar">
+    <div class="filter-tabs">
+      <button class="filter-tab active" data-filter="all" onclick="setListingFilter('all')">All (<span id="cnt-all">0</span>)</button>
+      <button class="filter-tab" data-filter="active" onclick="setListingFilter('active')">Active (<span id="cnt-active">0</span>)</button>
+      <button class="filter-tab" data-filter="expired" onclick="setListingFilter('expired')">Expired (<span id="cnt-expired">0</span>)</button>
+      <button class="filter-tab" data-filter="unanalyzed" onclick="setListingFilter('unanalyzed')">Unanalyzed (<span id="cnt-unanalyzed">0</span>)</button>
+      <input type="text" class="toolbar-search" id="adminSearch" placeholder="Filter listings…" oninput="renderListings()" />
+    </div>
+    <div class="bulk-actions">
+      <label class="select-all-wrap">
+        <input type="checkbox" class="listing-chk" id="selectAllChk" onchange="toggleSelectAll(this.checked)" />
+        <span>Select visible</span>
+      </label>
+      <button class="btn-sm btn-danger" id="deleteSelectedBtn" onclick="deleteSelectedListings()" disabled>Delete Selected (0)</button>
+      <button class="btn-sm btn-outline-danger" id="deleteExpiredBtn" onclick="deleteExpiredListings()" disabled>Delete Expired (0)</button>
+      <button class="btn-sm btn-outline-danger" id="deleteAllBtn" onclick="deleteAllListings()" disabled>Delete All</button>
+    </div>
+  </div>
   <div class="listing-count" id="listingCount"></div>
   <div class="listing-col-headers">
+    <span></span>
     <span class="col-sort" data-col="title" onclick="toggleSort('title')">Title <span class="sort-arrow" id="sort-title"></span></span>
     <span class="col-sort" data-col="dates" onclick="toggleSort('dates')">Dates <span class="sort-arrow" id="sort-dates"></span></span>
     <span class="col-sort" data-col="address" onclick="toggleSort('address')">Address <span class="sort-arrow" id="sort-address"></span></span>
+    <span></span>
     <span></span>
     <span></span>
   </div>

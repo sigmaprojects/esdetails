@@ -426,6 +426,9 @@ function connectSSE() {
       case 'listing_saved':
         scheduleListingReload(500);
         break;
+      case 'listings_changed':
+        scheduleListingReload(300);
+        break;
       case 'scan_complete':
         loadListings();
         break;

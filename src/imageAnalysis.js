@@ -42,83 +42,172 @@ async function fetchBase64(imageUrl, scale = 1) {
 }
 
 /**
+ * Combine an optional external AbortSignal with a hard wall-clock timeout.
+ * Returns { signal, cleanup, didTimeout }.
+ */
+function createRequestSignal(timeoutMs, externalSignal) {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`AI request timed out after ${Math.round(timeoutMs / 1000)}s`));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal.reason || new Error('Aborted'));
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(externalSignal.reason || new Error('Aborted'));
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
+function validateApiResponse(data, text, provider) {
+  if (data && data.error) {
+    const msg = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));
+    const err = new Error(`${provider} API error: ${msg}`);
+    if (data.error.code) err.statusCode = Number(data.error.code) || undefined;
+    throw err;
+  }
+  if (!text || !String(text).trim()) {
+    throw new Error(`${provider} returned empty response`);
+  }
+  return String(text);
+}
+
+/**
  * Call the Ollama native /api/generate endpoint.
  * Expects baseUrl like "http://localhost:11434".
  */
-async function callOllama(baseUrl, model, imageBase64, prompt, timeoutMs = 300000) {
+async function callOllama(baseUrl, model, imageBase64, prompt, timeoutMs = 300000, externalSignal = null) {
+  if (!baseUrl) throw new Error('Ollama API URL is not configured');
   const url = baseUrl.replace(/\/$/, '') + '/api/generate';
-  const resp = await axios.post(
-    url,
-    { model, prompt, images: [imageBase64], stream: false },
-    { timeout: timeoutMs }
-  );
-  return resp.data.response || '';
+  const reqSig = createRequestSignal(timeoutMs, externalSignal);
+  try {
+    const resp = await axios.post(
+      url,
+      { model, prompt, images: [imageBase64], stream: false },
+      { timeout: timeoutMs, signal: reqSig.signal }
+    );
+    return validateApiResponse(resp.data, resp.data?.response, 'Ollama');
+  } catch (err) {
+    if (reqSig.didTimeout()) {
+      const te = new Error(`Ollama request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      te.code = 'ETIMEDOUT';
+      throw te;
+    }
+    throw err;
+  } finally {
+    reqSig.cleanup();
+  }
 }
 
 /**
  * Call an OpenAI-compatible endpoint (e.g. open-webui).
  * Expects baseUrl like "http://localhost:3000".
  */
-async function callOpenAICompat(baseUrl, model, imageBase64, apiKey, prompt, timeoutMs = 300000) {
+async function callOpenAICompat(baseUrl, model, imageBase64, apiKey, prompt, timeoutMs = 300000, externalSignal = null) {
+  if (!baseUrl) throw new Error('OpenAI-compatible API URL is not configured');
   const url = baseUrl.replace(/\/$/, '') + '/api/chat/completions';
-  const resp = await axios.post(
-    url,
-    {
-      model,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            {
-              type: 'image_url',
-              image_url: { url: `data:image/jpeg;base64,${imageBase64}` },
-            },
-          ],
-        },
-      ],
-    },
-    {
-      headers: {
-        Authorization: `Bearer ${apiKey || 'ollama'}`,
-        'Content-Type': 'application/json',
+  const reqSig = createRequestSignal(timeoutMs, externalSignal);
+  try {
+    const resp = await axios.post(
+      url,
+      {
+        model,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/jpeg;base64,${imageBase64}` },
+              },
+            ],
+          },
+        ],
       },
-      timeout: timeoutMs,
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey || 'ollama'}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: timeoutMs,
+        signal: reqSig.signal,
+      }
+    );
+    return validateApiResponse(resp.data, resp.data?.choices?.[0]?.message?.content, 'OpenAI-compat');
+  } catch (err) {
+    if (reqSig.didTimeout()) {
+      const te = new Error(`OpenAI-compat request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      te.code = 'ETIMEDOUT';
+      throw te;
     }
-  );
-  return resp.data.choices?.[0]?.message?.content || '';
+    throw err;
+  } finally {
+    reqSig.cleanup();
+  }
 }
 
 /**
  * Call the OpenRouter API (OpenAI-compatible at openrouter.ai).
  */
-async function callOpenRouter(model, imageBase64, apiKey, prompt, timeoutMs = 300000) {
-  const resp = await axios.post(
-    'https://openrouter.ai/api/v1/chat/completions',
-    {
-      model,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            {
-              type: 'image_url',
-              image_url: { url: `data:image/jpeg;base64,${imageBase64}` },
-            },
-          ],
-        },
-      ],
-    },
-    {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
+async function callOpenRouter(model, imageBase64, apiKey, prompt, timeoutMs = 300000, externalSignal = null) {
+  const reqSig = createRequestSignal(timeoutMs, externalSignal);
+  try {
+    const resp = await axios.post(
+      'https://openrouter.ai/api/v1/chat/completions',
+      {
+        model,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/jpeg;base64,${imageBase64}` },
+              },
+            ],
+          },
+        ],
       },
-      timeout: timeoutMs,
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: timeoutMs,
+        signal: reqSig.signal,
+      }
+    );
+    return validateApiResponse(resp.data, resp.data?.choices?.[0]?.message?.content, 'OpenRouter');
+  } catch (err) {
+    if (reqSig.didTimeout()) {
+      const te = new Error(`OpenRouter request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      te.code = 'ETIMEDOUT';
+      throw te;
     }
-  );
-  return resp.data.choices?.[0]?.message?.content || '';
+    throw err;
+  } finally {
+    reqSig.cleanup();
+  }
 }
 
 /**
@@ -307,15 +396,17 @@ export async function downloadImageToLocal(imageUrl, destDir) {
  * Analyze a locally-stored image file via the configured AI.
  * Returns the raw response text.
  */
-export async function analyzeLocalImage(localPath, settings) {
+export async function analyzeLocalImage(localPath, settings, externalSignal = null) {
   const scale = parseFloat(settings.image_scale) || 0.5;
-  let buffer = fs.readFileSync(localPath);
+  let buffer = await fs.promises.readFile(localPath);
 
   if (scale > 0 && scale < 1) {
     try {
       const meta = await sharp(buffer).metadata();
-      const newWidth = Math.round(meta.width * scale);
-      buffer = await sharp(buffer).resize({ width: newWidth, withoutEnlargement: true }).toBuffer();
+      if (meta.width) {
+        const newWidth = Math.max(1, Math.round(meta.width * scale));
+        buffer = await sharp(buffer).resize({ width: newWidth, withoutEnlargement: true }).toBuffer();
+      }
     } catch { /* send original */ }
   }
 
@@ -323,13 +414,13 @@ export async function analyzeLocalImage(localPath, settings) {
   const prompt = settings.ai_prompt || DEFAULT_PROMPT;
   const ollamaUrl = settings.ollama_url;
   const model = settings.ollama_model;
-  const timeoutMs = (parseInt(settings.ai_timeout_seconds, 10) || 300) * 1000;
+  const timeoutMs = Math.max(10, parseInt(settings.ai_timeout_seconds, 10) || 300) * 1000;
 
   if (settings.api_type === 'openrouter') {
-    return callOpenRouter(model, base64, settings.api_key, prompt, timeoutMs);
+    return callOpenRouter(model, base64, settings.api_key, prompt, timeoutMs, externalSignal);
   }
   if (settings.api_type === 'openai') {
-    return callOpenAICompat(ollamaUrl, model, base64, settings.api_key, prompt, timeoutMs);
+    return callOpenAICompat(ollamaUrl, model, base64, settings.api_key, prompt, timeoutMs, externalSignal);
   }
-  return callOllama(ollamaUrl, model, base64, prompt, timeoutMs);
+  return callOllama(ollamaUrl, model, base64, prompt, timeoutMs, externalSignal);
 }

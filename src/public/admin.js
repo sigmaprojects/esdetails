@@ -6,6 +6,8 @@ let aiConfigs = [];
 let scanning = false;
 let sortCol = null;
 let sortDir = 1;
+let listingFilter = 'all'; // 'all' | 'active' | 'expired' | 'unanalyzed'
+const selectedUrls = new Set();
 
 const listingsArea = document.getElementById('listingsArea');
 
@@ -192,12 +194,101 @@ async function deleteConfig(id) {
 
 /* ── Listings ──────────────────────────────────────────────────────────── */
 async function loadListings() {
-  listings = await api('/api/listings');
+  listings = await api('/api/admin/listings');
+  // Prune selections for listings that no longer exist
+  const validUrls = new Set(listings.map(l => l.url));
+  for (const url of [...selectedUrls]) {
+    if (!validUrls.has(url)) selectedUrls.delete(url);
+  }
   renderListings();
 }
 
+function setListingFilter(filter) {
+  listingFilter = filter;
+  document.querySelectorAll('.filter-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.filter === filter);
+  });
+  renderListings();
+}
+
+function getFilteredListings() {
+  const q = (document.getElementById('adminSearch')?.value || '').trim().toLowerCase();
+  return listings.filter(l => {
+    if (listingFilter === 'active' && l.is_expired) return false;
+    if (listingFilter === 'expired' && !l.is_expired) return false;
+    if (listingFilter === 'unanalyzed') {
+      const pending = l.images.filter(i => !i.analyzed_at).length;
+      if (pending === 0) return false;
+    }
+    if (q) {
+      const hay = `${l.title || ''} ${l.address || ''} ${l.dates || ''} ${l.url || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function updateBulkActionButtons(visibleListings) {
+  const activeCount = listings.filter(l => !l.is_expired).length;
+  const expiredCount = listings.filter(l => l.is_expired).length;
+  const unanalyzedListingsCount = listings.filter(l => l.images.some(i => !i.analyzed_at)).length;
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+  setTxt('cnt-all', listings.length);
+  setTxt('cnt-active', activeCount);
+  setTxt('cnt-expired', expiredCount);
+  setTxt('cnt-unanalyzed', unanalyzedListingsCount);
+
+  const delSelBtn = document.getElementById('deleteSelectedBtn');
+  if (delSelBtn) {
+    delSelBtn.textContent = `Delete Selected (${selectedUrls.size})`;
+    delSelBtn.disabled = selectedUrls.size === 0;
+  }
+
+  const delExpBtn = document.getElementById('deleteExpiredBtn');
+  if (delExpBtn) {
+    delExpBtn.textContent = `Delete Expired (${expiredCount})`;
+    delExpBtn.disabled = expiredCount === 0;
+  }
+
+  const delAllBtn = document.getElementById('deleteAllBtn');
+  if (delAllBtn) {
+    delAllBtn.disabled = listings.length === 0;
+  }
+
+  const selectAllChk = document.getElementById('selectAllChk');
+  if (selectAllChk) {
+    const visibleUrls = visibleListings.map(l => l.url);
+    const checkedVisible = visibleUrls.filter(u => selectedUrls.has(u)).length;
+    selectAllChk.checked = visibleUrls.length > 0 && checkedVisible === visibleUrls.length;
+    selectAllChk.indeterminate = checkedVisible > 0 && checkedVisible < visibleUrls.length;
+  }
+}
+
+function toggleListingSelection(chk) {
+  const card = chk.closest('.listing-card');
+  if (!card) return;
+  const url = card.dataset.url;
+  if (chk.checked) selectedUrls.add(url);
+  else selectedUrls.delete(url);
+  updateBulkActionButtons(getFilteredListings());
+}
+
+function toggleSelectAll(checked) {
+  const visible = getFilteredListings();
+  for (const l of visible) {
+    if (checked) selectedUrls.add(l.url);
+    else selectedUrls.delete(l.url);
+  }
+  listingsArea.querySelectorAll('.listing-card').forEach(card => {
+    const chk = card.querySelector('.row-chk');
+    if (chk) chk.checked = selectedUrls.has(card.dataset.url);
+  });
+  updateBulkActionButtons(visible);
+}
+
 function renderListings() {
-  let sorted = [...listings];
+  let sorted = getFilteredListings();
 
   if (sortCol) {
     sorted.sort((a, b) => {
@@ -223,7 +314,13 @@ function renderListings() {
     if (el) el.textContent = sortCol === c ? (sortDir === 1 ? '▲' : '▼') : '';
   });
 
-  document.getElementById('listingCount').textContent = `${sorted.length} listing${sorted.length !== 1 ? 's' : ''}`;
+  const totalImgs = sorted.reduce((sum, l) => sum + l.images.length, 0);
+  const pendingImgs = sorted.reduce((sum, l) => sum + l.images.filter(i => !i.analyzed_at).length, 0);
+  document.getElementById('listingCount').textContent =
+    `${sorted.length} listing${sorted.length !== 1 ? 's' : ''} · ${totalImgs} image${totalImgs !== 1 ? 's' : ''}` +
+    (pendingImgs > 0 ? ` (${pendingImgs} unanalyzed)` : '');
+
+  updateBulkActionButtons(sorted);
 
   const openUrls = new Set();
   listingsArea.querySelectorAll('.listing-body.open').forEach(el => {
@@ -234,18 +331,23 @@ function renderListings() {
   listingsArea.innerHTML = sorted.map(l => {
     const imgCount = l.images.length;
     const analyzedCount = l.images.filter(i => i.analyzed_at).length;
+    const pendingCount = imgCount - analyzedCount;
     const isOpen = openUrls.has(l.url);
+    const isChecked = selectedUrls.has(l.url);
     return `
       <div class="listing-card" data-url="${esc(l.url)}">
         <div class="listing-header" onclick="toggleListing(this)">
+          <input type="checkbox" class="listing-chk row-chk" ${isChecked ? 'checked' : ''} onclick="event.stopPropagation();toggleListingSelection(this)" />
           <div class="listing-title">${esc(l.title || 'Untitled')}</div>
           <div class="listing-meta">${esc(formatDates(l.dates, l.start_date, l.end_date))}</div>
           <div class="listing-meta">${esc(l.address || 'Address pending')}</div>
           <div class="listing-badges">
+            ${l.is_expired ? '<span class="badge badge-expired">Expired</span>' : ''}
             <span class="badge badge-img">${imgCount} img${imgCount !== 1 ? 's' : ''}</span>
-            ${analyzedCount < imgCount ? `<span class="badge">${analyzedCount}/${imgCount} analyzed</span>` : ''}
+            ${pendingCount > 0 ? `<span class="badge badge-pending">${pendingCount} pending</span>` : ''}
           </div>
-          <a href="${esc(l.url)}" target="_blank" onclick="event.stopPropagation()" style="color:var(--accent);font-size:0.8rem;">↗</a>
+          <a href="${esc(l.url)}" target="_blank" onclick="event.stopPropagation()" style="color:var(--accent);font-size:0.8rem;" title="Open on EstateSales.NET">↗</a>
+          <button class="row-delete-btn" onclick="event.stopPropagation();deleteListingFromBtn(this)" title="Delete listing and all its images">✕</button>
         </div>
         <div class="listing-body${isOpen ? ' open' : ''}" id="body-${esc(l.id)}">
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
@@ -255,8 +357,8 @@ function renderListings() {
             <a href="${esc(l.url)}" target="_blank" style="color:var(--accent);font-size:0.8rem;text-decoration:none;word-break:break-all;">🔗 ${esc(l.url)}</a>
           </div>
           <div class="listing-actions">
-            <button class="btn-sm" onclick="reanalyze('${esc(l.url)}')">Re-analyze Images</button>
-            <button class="btn-sm" style="background:var(--red,#c0392b);color:#fff" onclick="deleteListing('${esc(l.url)}')">Delete Listing</button>
+            <button class="btn-sm" onclick="reanalyzeFromBtn(this)">Re-analyze Images</button>
+            <button class="btn-sm btn-danger" onclick="deleteListingFromBtn(this)">Delete Listing &amp; Images</button>
           </div>
           <div class="image-grid">
             ${l.images.map(img => {
@@ -316,7 +418,7 @@ async function triggerScan() {
 async function checkScanStatus() {
   const s = await api('/api/scan-status');
   setScanUI(s.running, s.last_scan_at);
-  setAiUI(s.aiRunning);
+  setAiUI(s);
 }
 
 function setScanUI(running, lastScanAt) {
@@ -351,28 +453,110 @@ function timeAgo(date) {
 }
 
 /* ── Re-analyze / Delete ───────────────────────────────────────────────── */
+function reanalyzeFromBtn(btn) {
+  const card = btn.closest('.listing-card');
+  if (card) reanalyze(card.dataset.url);
+}
+
+function deleteListingFromBtn(btn) {
+  const card = btn.closest('.listing-card');
+  if (card) deleteListing(card.dataset.url);
+}
+
 async function reanalyze(listingUrl) {
   await api('/api/reanalyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listingUrl }) });
 }
 
 async function deleteListing(listingUrl) {
-  if (!confirm('Delete this listing and all its images?')) return;
-  await api('/api/listings', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: listingUrl }) });
-  loadListings();
+  const listing = listings.find(l => l.url === listingUrl);
+  const title = listing?.title || listingUrl;
+  const imgCount = listing?.images?.length || 0;
+  if (!confirm(`Delete "${title}" and its ${imgCount} image${imgCount !== 1 ? 's' : ''}?`)) return;
+  const res = await api('/api/listings', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: listingUrl }) });
+  selectedUrls.delete(listingUrl);
+  appendLog(`🗑 Deleted "${title}" (${res.deletedImages ?? imgCount} images, ${res.deletedFiles ?? 0} files)`, 'var(--muted)');
+  await Promise.all([loadListings(), checkScanStatus()]);
+}
+
+async function deleteSelectedListings() {
+  const urls = [...selectedUrls];
+  if (!urls.length) return;
+  const totalImgs = listings.filter(l => selectedUrls.has(l.url)).reduce((s, l) => s + l.images.length, 0);
+  if (!confirm(`Delete ${urls.length} selected listing${urls.length !== 1 ? 's' : ''} and ${totalImgs} image${totalImgs !== 1 ? 's' : ''}? This cannot be undone.`)) return;
+  const res = await api('/api/listings', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ urls }) });
+  selectedUrls.clear();
+  appendLog(`🗑 Deleted ${res.deletedListings} listing${res.deletedListings !== 1 ? 's' : ''} (${res.deletedImages} images, ${res.deletedFiles} files)`, 'var(--muted)');
+  await Promise.all([loadListings(), checkScanStatus()]);
+}
+
+async function deleteExpiredListings() {
+  const expired = listings.filter(l => l.is_expired);
+  if (!expired.length) return;
+  const totalImgs = expired.reduce((s, l) => s + l.images.length, 0);
+  if (!confirm(`Delete all ${expired.length} expired listing${expired.length !== 1 ? 's' : ''} and ${totalImgs} image${totalImgs !== 1 ? 's' : ''}?`)) return;
+  const res = await api('/api/listings/expired', { method: 'DELETE' });
+  for (const l of expired) selectedUrls.delete(l.url);
+  appendLog(`🗑 Deleted ${res.deletedListings} expired listing${res.deletedListings !== 1 ? 's' : ''} (${res.deletedImages} images, ${res.deletedFiles} files)`, 'var(--muted)');
+  await Promise.all([loadListings(), checkScanStatus()]);
+}
+
+async function deleteAllListings() {
+  if (!listings.length) return;
+  const totalImgs = listings.reduce((s, l) => s + l.images.length, 0);
+  if (!confirm(`Delete ALL ${listings.length} listing${listings.length !== 1 ? 's' : ''} and ALL ${totalImgs} image${totalImgs !== 1 ? 's' : ''} from the database and disk? This cannot be undone.`)) return;
+  const res = await api('/api/listings/all', { method: 'DELETE' });
+  selectedUrls.clear();
+  appendLog(`🗑 Cleared all listings: ${res.deletedListings} listings, ${res.deletedImages} images, ${res.deletedFiles} files removed`, 'var(--muted)');
+  await Promise.all([loadListings(), checkScanStatus()]);
 }
 
 /* ── AI Analysis control ───────────────────────────────────────────────── */
 async function stopAi() {
   await api('/api/ai/stop', { method: 'POST' });
+  await checkScanStatus();
 }
 
 async function resumeAi() {
   await api('/api/ai/resume', { method: 'POST' });
+  await checkScanStatus();
 }
 
-function setAiUI(running) {
+function setAiUI(state) {
+  const running = typeof state === 'boolean' ? state : Boolean(state?.aiRunning);
   document.getElementById('aiStopBtn').style.display = running ? '' : 'none';
   document.getElementById('aiResumeBtn').style.display = running ? 'none' : '';
+
+  const indicator = document.getElementById('aiIndicator');
+  const aiText = document.getElementById('aiText');
+  if (!indicator || !aiText) return;
+
+  if (typeof state === 'boolean') {
+    indicator.className = 'ai-indicator' + (running ? ' running' : '');
+    if (running && !aiText.textContent.startsWith('AI: Running')) {
+      aiText.textContent = 'AI: Running';
+    } else if (!running) {
+      aiText.textContent = 'AI: Idle';
+    }
+    return;
+  }
+
+  const pending = state.unanalyzedActive ?? 0;
+  const pendingStr = pending > 0 ? ` (${pending} pending)` : '';
+
+  if (state.aiRunning) {
+    indicator.className = 'ai-indicator running';
+    aiText.textContent = `AI: Running${pendingStr}`;
+  } else if (state.aiStopped) {
+    indicator.className = 'ai-indicator stopped';
+    aiText.textContent = `AI: Stopped${pendingStr}`;
+  } else if (state.aiPaused) {
+    indicator.className = 'ai-indicator paused';
+    const until = state.aiPausedUntil ? new Date(state.aiPausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    aiText.textContent = `AI: Paused${until ? ' until ' + until : ''}${pendingStr}`;
+  } else {
+    indicator.className = 'ai-indicator';
+    aiText.textContent = pending > 0 ? `AI: Idle (${pending} pending)` : 'AI: Caught up';
+  }
 }
 
 /* ── Modal ─────────────────────────────────────────────────────────────── */
@@ -444,7 +628,23 @@ function closeInfoModal() {
 let _listingReloadTimer = null;
 function scheduleListingReload(delayMs = 2000) {
   if (_listingReloadTimer) return;
-  _listingReloadTimer = setTimeout(() => { _listingReloadTimer = null; loadListings(); }, delayMs);
+  _listingReloadTimer = setTimeout(() => { _listingReloadTimer = null; loadListings(); checkScanStatus(); }, delayMs);
+}
+
+function appendLog(message, color) {
+  if (!message) return;
+  const panel = document.getElementById('progressPanel');
+  const log = document.getElementById('progress-log');
+  if (!log) return;
+  panel.style.display = '';
+  const p = document.createElement('p');
+  if (color) p.style.color = color;
+  p.textContent = message;
+  log.appendChild(p);
+  while (log.children.length > 500) {
+    log.removeChild(log.firstChild);
+  }
+  log.scrollTop = log.scrollHeight;
 }
 
 function connectSSE() {
@@ -458,69 +658,49 @@ function connectSSE() {
         setScanUI(d.status === 'running', null);
         if (d.status === 'idle') {
           loadListings();
+          checkScanStatus();
         } else if (d.status === 'running') {
           log.innerHTML = '';
         }
         break;
       case 'scan_progress':
-        document.getElementById('progressPanel').style.display = '';
         if (d.message) {
-          const p = document.createElement('p');
-          p.textContent = d.message;
-          if (d.message.includes('⚠')) p.style.color = 'var(--red)';
-          else if (d.message.includes('✅')) p.style.color = 'var(--green)';
-          else if (d.message.includes('🤖') || d.message.includes('🔍')) p.style.color = 'var(--accent)';
-          else if (d.message.includes('cached')) p.style.color = '#8b8fa3';
-          log.appendChild(p);
-          log.scrollTop = log.scrollHeight;
+          let color = '';
+          if (d.message.includes('⚠')) color = 'var(--red)';
+          else if (d.message.includes('✅')) color = 'var(--green)';
+          else if (d.message.includes('🤖') || d.message.includes('🔍')) color = 'var(--accent)';
+          else if (d.message.includes('cached')) color = '#8b8fa3';
+          appendLog(d.message, color);
           if (d.message.includes('Downloaded')) {
             scheduleListingReload();
           }
         }
         break;
       case 'listing_saved':
-        if (d.message) {
-          const p = document.createElement('p');
-          p.style.color = 'var(--green)';
-          p.textContent = d.message;
-          log.appendChild(p);
-          log.scrollTop = log.scrollHeight;
-        }
+        if (d.message) appendLog(d.message, 'var(--green)');
         scheduleListingReload(500);
         break;
+      case 'listings_changed':
+        scheduleListingReload(300);
+        break;
       case 'scan_complete':
-        if (d.message) {
-          const p = document.createElement('p');
-          p.style.color = 'var(--green)';
-          p.textContent = '✓ ' + d.message;
-          log.appendChild(p);
-          log.scrollTop = log.scrollHeight;
-        }
+        if (d.message) appendLog('✓ ' + d.message, 'var(--green)');
         loadListings();
         checkScanStatus();
         break;
       case 'scan_error':
-        log.innerHTML += `<p style="color:var(--red)">Error: ${esc(d.message)}</p>`;
+        appendLog('Error: ' + d.message, 'var(--red)');
         break;
       case 'image_analyzed':
-        if (d.message) {
-          const p = document.createElement('p');
-          p.textContent = d.message;
-          log.appendChild(p);
-          log.scrollTop = log.scrollHeight;
-        }
+        if (d.message) appendLog(d.message);
         setAiUI(true);
         scheduleListingReload();
         break;
       case 'ai_status':
-        setAiUI(d.status === 'running');
+        checkScanStatus();
         if (d.message) {
-          document.getElementById('progressPanel').style.display = '';
-          const p = document.createElement('p');
-          p.style.color = d.status === 'running' ? 'var(--green)' : 'var(--accent)';
-          p.textContent = d.message;
-          log.appendChild(p);
-          log.scrollTop = log.scrollHeight;
+          const color = d.status === 'running' ? 'var(--green)' : (d.status === 'paused' ? 'var(--red)' : 'var(--accent)');
+          appendLog(d.message, color);
         }
         break;
       case 'reanalyze_complete':
@@ -537,8 +717,11 @@ function connectSSE() {
 
 /* ── Util ──────────────────────────────────────────────────────────────── */
 function esc(s) {
-  if (!s) return '';
-  const d = document.createElement('div');
-  d.textContent = String(s);
-  return d.innerHTML;
+  if (s == null) return '';
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
